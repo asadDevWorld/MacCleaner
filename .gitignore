@@ -1,0 +1,15 @@
+# SwiftPM / Xcode
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+
+# App output from scripts/build-app.sh
+build/
+
+# macOS
+.DS_Store
+
+# /brag working files (final video is copied to docs/)
+brag-output/
