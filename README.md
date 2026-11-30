@@ -16,11 +16,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
-<p align="center">
-  <a href="docs/video/maccleaner-launch.mp4"><img src="docs/video/maccleaner-launch.gif" width="760" alt="MacCleaner launch video: Quick Clean, Simulator runtimes and moving files to the SSD"></a>
-  <br>
-  <sub>▶ <a href="docs/video/maccleaner-launch.mp4">Watch the 20-second launch video with sound</a></sub>
-</p>
+
+
+https://github.com/user-attachments/assets/5e3a7ea4-78cb-4073-81d6-1641b74f594a
+
+
 
 ---
 
