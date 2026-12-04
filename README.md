@@ -67,6 +67,7 @@ MacCleaner deletes and moves files, so these rules are built in and covered by t
 - **Anything on the SSD is left alone.** Folders that are links to the SSD (like `~/.gradle → /Volumes/MySSD/...`) are skipped when cleaning.
 - **Protected folders are never moved, linked or emptied:** your home folders (Desktop, Documents, Downloads, Pictures, Movies, Music), Library essentials, Keychains, iCloud Drive, app containers, Simulator folders, `~/.ssh`, `~/.claude` and system folders. You can add your own in Settings.
 - **Your own files can never be a cleanup folder.** Desktop, Documents, Downloads and the rest are refused, even if you try to add them.
+- **Files in use are skipped.** Temporary and cache items that a running app has open are left alone, and temp items only go once nothing has touched them for 3 days.
 - **Permanent actions ask first.** Emptying the Trash and deleting a Simulator runtime always need a confirmation.
 - **Screenshot sweeps only move screenshots.** Only files macOS tagged as screen captures move. Everything else in that folder stays.
 
@@ -134,6 +135,9 @@ Moved files keep their place relative to your home folder, so the SSD stays orga
 | Simulator caches | `~/Library/Developer/CoreSimulator/Caches` | ✅ | Rebuilt automatically |
 | Unavailable simulators | `xcrun simctl delete unavailable` | ✅ | They couldn't run anyway |
 | npm cache | `~/.npm/_cacache` | ✅ | Downloaded again when needed |
+| Chrome leftover copies | `/var/folders/…/X/com.google.Chrome.code_sign_clone` | ✅ | Nothing. The newest copy is kept while Chrome is open |
+| Xcode Instruments cache | `/var/folders/…/C/com.apple.dt.Instruments` | ✅ | Rebuilt the next time you profile |
+| Old temporary files | your system temp folder, Claude Code scratch | ✅ | Nothing. Only items untouched for 3+ days and not open in any app |
 | Xcode DerivedData | `~/Library/Developer/Xcode/DerivedData` | ⬜ | Slower first build |
 | Gradle caches | `~/.gradle/caches` | ⬜ | Dependencies downloaded again |
 | Empty Trash | `~/.Trash` | never | **Permanent**, always asks |
@@ -216,7 +220,10 @@ The data is on the SSD, so it's only there while the SSD is connected. Plug it i
 See [Install → Download](#option-1-download). Builds aren't notarized.
 
 **Quick Clean freed less than shown.**
-Some cache files are in use by running apps and are skipped. The activity log says how many.
+Some cache files are in use by running apps and are skipped; the activity log says how many. Chrome's leftover copies also share most of their data with Chrome itself, so deleting them frees less than their listed size.
+
+**My Mac shows lots of "System Data".**
+Two common causes MacCleaner can't clean: swap memory (macOS writes RAM to disk when memory is tight, and only a restart clears it, so restart every week or so) and a downloaded macOS update waiting to be installed.
 
 ## Uninstall
 

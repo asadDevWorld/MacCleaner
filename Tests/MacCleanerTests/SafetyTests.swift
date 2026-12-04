@@ -155,6 +155,65 @@ final class SafetyTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: notes.path), "Non-screenshot files must stay where they are")
     }
 
+    // MARK: Filtered cleanup (Chrome copies, old temp files)
+
+    private func makeItem(_ name: String, daysOld: Double) throws -> URL {
+        let url = tempRoot.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let file = url.appendingPathComponent("data.bin")
+        try Data([1]).write(to: file)
+        let date = Date().addingTimeInterval(-daysOld * 86_400)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        return url
+    }
+
+    func testOldTempKeepsAnythingTouchedRecently() throws {
+        let old = try makeItem("old", daysOld: 10)
+        let fresh = try makeItem("fresh", daysOld: 1)
+        // Old folder whose top level looks old but a file deep inside changed today.
+        let hidden = try makeItem("old-but-busy", daysOld: 10)
+        try Data([2]).write(to: hidden.appendingPathComponent("today.txt"))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-10 * 86_400)], ofItemAtPath: hidden.path)
+
+        let picked = CleanupCatalog.select([old, fresh, hidden], filter: ContentFilter(minIdleDays: 3), appRunning: false, openNames: [], now: Date())
+        XCTAssertEqual(picked.map(\.lastPathComponent), ["old"])
+    }
+
+    func testOpenItemsAreNeverPicked() throws {
+        let a = try makeItem("a", daysOld: 10)
+        let b = try makeItem("b", daysOld: 10)
+        let picked = CleanupCatalog.select([a, b], filter: ContentFilter(skipOpenFiles: true), appRunning: false, openNames: ["b"], now: Date())
+        XCTAssertEqual(picked.map(\.lastPathComponent), ["a"])
+    }
+
+    func testKeptNamesAreNeverPicked() throws {
+        let skills = try makeItem("bundled-skills", daysOld: 30)
+        let stale = try makeItem("stale", daysOld: 30)
+        let picked = CleanupCatalog.select([skills, stale], filter: ContentFilter(minIdleDays: 3, keepNames: ["bundled-skills"]), appRunning: false, openNames: [], now: Date())
+        XCTAssertEqual(picked.map(\.lastPathComponent), ["stale"])
+    }
+
+    func testNewestCopyIsKeptWhileAppRuns() throws {
+        let older = try makeItem("clone-old", daysOld: 5)
+        let newest = try makeItem("clone-new", daysOld: 0.1)
+        let filter = ContentFilter(keepNewestWhileRunning: "com.google.Chrome")
+
+        let whileRunning = CleanupCatalog.select([older, newest], filter: filter, appRunning: true, openNames: [], now: Date())
+        XCTAssertEqual(whileRunning.map(\.lastPathComponent), ["clone-old"])
+
+        let afterQuit = CleanupCatalog.select([older, newest], filter: filter, appRunning: false, openNames: [], now: Date())
+        XCTAssertEqual(Set(afterQuit.map(\.lastPathComponent)), ["clone-old", "clone-new"])
+    }
+
+    func testSystemTempFolderIgnoresTMPDIR() {
+        // Shells often set TMPDIR to something like ~/tmp; cleanup must still target /var/folders only.
+        let folders = CleanupCatalog.darwinUserFolder("T")
+        XCTAssertEqual(folders.count, 1)
+        XCTAssertTrue(folders[0].path.contains("/var/folders/"), folders[0].path)
+        XCTAssertFalse(folders[0].path.hasPrefix(home.path))
+    }
+
     // MARK: Settings
 
     func testOffloadFolderNameIsSanitized() {

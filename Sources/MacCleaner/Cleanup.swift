@@ -1,10 +1,25 @@
+import AppKit
 import Foundation
+
+/// Which items inside a cleanup folder may be deleted.
+struct ContentFilter {
+    /// Only items where nothing inside changed for this many days (0 = no age limit).
+    var minIdleDays: Double = 0
+    /// Skip items that a running app has open (checked with lsof).
+    var skipOpenFiles = false
+    /// While the app with this bundle id is running, keep the newest item (it may be the one in use).
+    var keepNewestWhileRunning: String?
+    /// Item names that are never picked (tool folders that look old but are still read at runtime).
+    var keepNames: Set<String> = []
+
+    static let everything = ContentFilter()
+}
 
 /// Something that can be cleaned without losing your work. Everything here is rebuilt automatically when needed.
 struct CleanupItem: Identifiable {
     enum Action {
-        /// Deletes what's inside these folders (the folders themselves stay).
-        case folderContents([URL])
+        /// Deletes what's inside these folders (the folders themselves stay), limited by the filter.
+        case folderContents([URL], ContentFilter = .everything)
         /// Runs a command.
         case command(String, [String])
         /// Empties the Trash through Finder.
@@ -107,6 +122,37 @@ enum CleanupCatalog {
                 quickClean: true
             ),
             CleanupItem(
+                id: "chrome-clones",
+                title: "Chrome leftover copies",
+                detail: "Copies of Chrome (about 1.5 GB listed each) that Chrome makes when it starts and sometimes leaves behind after a crash or force-quit. The newest copy is kept while Chrome is open. Real space freed is often smaller than shown, because the copies share data with Chrome itself.",
+                icon: "globe",
+                action: .folderContents(
+                    darwinUserFolder("X/com.google.Chrome.code_sign_clone"),
+                    ContentFilter(skipOpenFiles: true, keepNewestWhileRunning: "com.google.Chrome")
+                ),
+                quickClean: true
+            ),
+            CleanupItem(
+                id: "instruments-cache",
+                title: "Xcode Instruments cache",
+                detail: "Symbols Instruments saved while profiling. It rebuilds them the next time you profile.",
+                icon: "waveform.path.ecg",
+                action: .folderContents(darwinUserFolder("C/com.apple.dt.Instruments"), ContentFilter(skipOpenFiles: true)),
+                quickClean: true
+            ),
+            CleanupItem(
+                id: "old-temp",
+                title: "Old temporary files",
+                detail: "Leftovers in your temporary folders (Xcode exports, build tools, Claude Code scratch files). Only items nothing has touched for 3+ days and no app has open. macOS deletes these itself when you restart.",
+                icon: "clock.arrow.circlepath",
+                action: .folderContents(
+                    darwinUserFolder("T") + claudeTempFolder(),
+                    // Claude Code reads bundled-skills at runtime even when it hasn't changed for days.
+                    ContentFilter(minIdleDays: 3, skipOpenFiles: true, keepNames: ["bundled-skills"])
+                ),
+                quickClean: true
+            ),
+            CleanupItem(
                 id: "trash",
                 title: "Empty Trash",
                 detail: "Files in the Trash still take space until it is emptied.",
@@ -163,7 +209,7 @@ enum CleanupCatalog {
     /// Measures an item. Returns (size, note).
     static func measure(_ item: CleanupItem) -> (Int64?, String?) {
         switch item.action {
-        case .folderContents(let urls):
+        case .folderContents(let urls, let filter):
             var total: Int64 = 0
             var linked: [String] = []
             for url in urls {
@@ -172,7 +218,11 @@ enum CleanupCatalog {
                     linked.append(url.lastPathComponent)
                     continue
                 }
-                total += SizeCalculator.allocatedSize(of: url)
+                if filter.minIdleDays == 0 && !filter.skipOpenFiles && filter.keepNewestWhileRunning == nil {
+                    total += SizeCalculator.allocatedSize(of: url)
+                } else {
+                    total += targets(in: url, filter: filter).reduce(0) { $0 + SizeCalculator.allocatedSize(of: $1) }
+                }
             }
             let note = linked.isEmpty ? nil : "Already on SSD (\(linked.joined(separator: ", ")))"
             return (total, note)
@@ -188,15 +238,14 @@ enum CleanupCatalog {
     static func clean(_ item: CleanupItem) -> String? {
         let fm = FileManager.default
         switch item.action {
-        case .folderContents(let urls):
+        case .folderContents(let urls, let filter):
             var failures = 0
             for url in urls where !url.isSymlink && DiskInfo.isOnInternalDisk(url) {
                 // Re-check at clean time: settings can be edited by hand with `defaults write`.
                 if item.isCustom, let problem = problem(withCustomFolder: url) {
                     return problem
                 }
-                guard let children = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else { continue }
-                for child in children {
+                for child in targets(in: url, filter: filter) {
                     do {
                         try fm.removeItem(at: child)
                     } catch {
@@ -212,5 +261,101 @@ enum CleanupCatalog {
             let result = Shell.run("/usr/bin/osascript", ["-e", "tell application \"Finder\" to empty trash"])
             return result.ok ? nil : result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    // MARK: - Filtered contents
+
+    /// The items inside `folder` that the filter allows deleting.
+    static func targets(in folder: URL, filter: ContentFilter) -> [URL] {
+        let children = (try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: []
+        )) ?? []
+        if children.isEmpty {
+            return []
+        }
+        var appRunning = false
+        if let bundleID = filter.keepNewestWhileRunning {
+            appRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+        }
+        let openNames = filter.skipOpenFiles ? openItemNames(in: folder) : []
+        return select(children, filter: filter, appRunning: appRunning, openNames: openNames, now: Date())
+    }
+
+    /// Pure selection logic, separated for tests.
+    static func select(_ children: [URL], filter: ContentFilter, appRunning: Bool, openNames: Set<String>, now: Date) -> [URL] {
+        var result = children.filter { !openNames.contains($0.lastPathComponent) && !filter.keepNames.contains($0.lastPathComponent) }
+        if appRunning, let newest = children.max(by: { modificationDate($0) < modificationDate($1) }) {
+            result.removeAll { $0 == newest }
+        }
+        if filter.minIdleDays > 0 {
+            let cutoff = now.addingTimeInterval(-filter.minIdleDays * 86_400)
+            result.removeAll { touchedSince(cutoff, $0) }
+        }
+        return result
+    }
+
+    private static func modificationDate(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    /// True if the item, or anything inside it, changed after `cutoff`. Stops at the first recent file.
+    static func touchedSince(_ cutoff: Date, _ url: URL) -> Bool {
+        if modificationDate(url) > cutoff {
+            return true
+        }
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [],
+            errorHandler: { _, _ in true }
+        ) else {
+            return false
+        }
+        for case let item as URL in enumerator {
+            if modificationDate(item) > cutoff {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Names of the direct children of `folder` that some running process has a file open in.
+    private static func openItemNames(in folder: URL) -> Set<String> {
+        let prefix = folder.resolvingSymlinksInPath().path + "/"
+        let output = Shell.run("/usr/sbin/lsof", ["-n", "-w", "-F", "n"]).output
+        var names = Set<String>()
+        for line in output.split(separator: "\n") where line.hasPrefix("n") {
+            let path = String(line.dropFirst())
+            guard path.hasPrefix(prefix) else { continue }
+            if let first = path.dropFirst(prefix.count).split(separator: "/").first {
+                names.insert(String(first))
+            }
+        }
+        return names
+    }
+
+    // MARK: - System folders
+
+    /// A folder inside the per-user system folder (/var/folders/…/), found through macOS itself
+    /// rather than $TMPDIR, which shells often point elsewhere. Empty if it can't be found.
+    static func darwinUserFolder(_ sub: String) -> [URL] {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0 else {
+            return []
+        }
+        let temp = buffer.withUnsafeBufferPointer { URL(fileURLWithPath: String(cString: $0.baseAddress!)) }.standardizedFileURL
+        let base = temp.deletingLastPathComponent()
+        guard base.path.contains("/var/folders/") else {
+            return []
+        }
+        return [base.appendingPathComponent(sub)]
+    }
+
+    /// Claude Code's scratch folder for this user, if it exists.
+    static func claudeTempFolder() -> [URL] {
+        let url = URL(fileURLWithPath: "/private/tmp/claude-\(getuid())")
+        return FileManager.default.fileExists(atPath: url.path) ? [url] : []
     }
 }

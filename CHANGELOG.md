@@ -2,6 +2,14 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.1.0
+
+- New cleanup item: **Chrome leftover copies**. Chrome can leave a ~1.5 GB copy of itself behind after a crash or force-quit; the newest copy is kept while Chrome is open.
+- New cleanup item: **Xcode Instruments cache**.
+- New cleanup item: **Old temporary files**: only items untouched for 3+ days and not open in any app, the same rule macOS uses at restart.
+- Cleanup skips any item a running app has open.
+- System temp folders are found through macOS, so a custom `TMPDIR` in your shell can't redirect cleanup.
+
 ## 1.0.0
 
 First public release.
